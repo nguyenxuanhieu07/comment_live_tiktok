@@ -1,8 +1,9 @@
 const express=require("express");
 const http=require("http");
-const {Server}=require("socket.io");
 const bodyParser=require("body-parser");
+const {Server}=require("socket.io");
 const {WebcastPushConnection}=require("tiktok-live-connector");
+const db=require("./db");
 
 const app=express();
 const server=http.createServer(app);
@@ -11,162 +12,105 @@ const io=new Server(server);
 app.use(bodyParser.json());
 app.use(express.static("public"));
 
-// 🔥 USERNAME TIKTOK
-const tiktokUsername="realpewpew";
-
-// 🔥 DATA
-let users={};
-let orders=[];
-let allComments=[];
-
-// 🔥 BIẾN CHỐNG BLOCK
 let tiktokLive=null;
-let isConnecting=false;
-let retryTimeout=null;
-let retryCount=0;
 
-// =======================
-// 🚀 TẠO KẾT NỐI
-// =======================
-function createConnection() {
-	tiktokLive=new WebcastPushConnection(tiktokUsername,{
-		requestPollingIntervalMs: 5000
-	});
+// CONNECT TIKTOK
+app.post("/connect-live",(req,res) => {
 
-	// 📥 Nhận comment realtime
-	tiktokLive.on("chat",data => {
-		const commentData={
-			userId: data.uniqueId,
-			nickname: data.nickname,
-			comment: data.comment,
-			avatar: data.profilePictureUrl
-		};
+	const username=req.body.username;
 
-		allComments.push(commentData);
+	tiktokLive=new WebcastPushConnection(username);
 
-		io.emit("comment",commentData);
-	});
+	tiktokLive.connect()
+		.then(() => {
 
-	// ❌ Mất kết nối
-	tiktokLive.on("disconnected",() => {
-		console.log("⚠️ Mất kết nối TikTok");
-		scheduleReconnect("disconnect");
-	});
-}
+			console.log("Connected TikTok");
 
-// =======================
-// 🔌 CONNECT
-// =======================
-async function connectLive() {
-	if(isConnecting) return;
-	isConnecting=true;
+			tiktokLive.on("chat",(data) => {
 
-	try {
-		console.log("🔌 Đang kết nối TikTok...");
-		await tiktokLive.connect();
+				io.emit("comment",{
+					userId: data.uniqueId,
+					nickname: data.nickname,
+					comment: data.comment,
+					avatar: data.profilePictureUrl
+				});
 
-		console.log("✅ KẾT NỐI THÀNH CÔNG");
-		retryCount=0;
+			});
 
-	} catch(err) {
-		console.log("❌ Lỗi:",err.toString());
-		handleError(err);
-	} finally {
-		isConnecting=false;
-	}
-}
+			res.json({success: true});
 
-// =======================
-// ⚠️ HANDLE ERROR
-// =======================
-function handleError(err) {
-	const msg=err.toString();
+		})
+		.catch(err => {
+			res.json({success: false,error: err});
+		});
 
-	// 🚫 BỊ BLOCK
-	if(msg.includes("rate_limit")) {
-		console.log("🚫 Bị BLOCK → nghỉ 30 phút");
-		return scheduleReconnect("block",1800000);
-	}
-
-	// 📴 CHƯA LIVE
-	if(msg.includes("LIVE_NOT_FOUND")||msg.includes("USER_OFFLINE")) {
-		console.log("📴 Chưa live → đợi 2 phút");
-		return scheduleReconnect("not_live",120000);
-	}
-
-	// 🔁 LỖI KHÁC → tăng delay
-	retryCount++;
-	let delay=Math.min(60000*retryCount,300000);
-
-	console.log(`🔁 Retry sau ${delay/1000}s`);
-	scheduleReconnect("retry",delay);
-}
-
-// =======================
-// 🔄 RECONNECT
-// =======================
-function scheduleReconnect(type,delay=60000) {
-	clearTimeout(retryTimeout);
-
-	retryTimeout=setTimeout(() => {
-		console.log(`🔄 Reconnect (${type})`);
-		createConnection();
-		connectLive();
-	},delay);
-}
-
-// =======================
-// 📱 SOCKET CLIENT
-// =======================
-io.on("connection",(socket) => {
-	console.log("📱 Client kết nối");
-
-	// gửi lại comment cũ
-	socket.emit("oldComments",allComments);
-
-	socket.on("disconnect",() => {
-		console.log("❌ Client ngắt");
-	});
 });
 
-// =======================
-// 🛒 API TẠO ĐƠN
-// =======================
+// CREATE ORDER
 app.post("/create-order",(req,res) => {
+
 	const data=req.body;
 
-	const order={
-		userId: data.userId,
-		name: data.nickname,
-		comment: data.comment,
-		avatar: data.avatar,
-		time: new Date()
-	};
+	db.query(`
+        INSERT INTO orders
+        (user_id,nickname,avatar,comment,price)
+        VALUES (?,?,?,?,?)
+    `,[
+		data.userId,
+		data.nickname,
+		data.avatar,
+		data.comment,
+		data.price||0
+	],(err,result) => {
 
-	orders.push(order);
+		if(err) {
+			return res.status(500).json(err);
+		}
 
-	if(!users[data.userId]) {
-		users[data.userId]=data.nickname;
-	}
+		io.emit("new-order",data);
 
-	io.emit("order",order);
-	io.emit("users",users);
+		res.json({
+			success: true
+		});
 
-	// 🖨️ Giả lập in
-	console.log("🖨️ IN ĐƠN:",order);
+	});
 
-	res.json({success: true});
 });
 
-// =======================
-// 🚀 START SERVER
-// =======================
+// STATS
+app.get("/stats",(req,res) => {
+
+	db.query(`
+        SELECT 
+            nickname,
+            COUNT(*) totalOrders,
+            SUM(price) totalIncome
+        FROM orders
+        GROUP BY user_id
+        ORDER BY totalOrders DESC
+    `,(err,rows) => {
+
+		res.json(rows);
+
+	});
+
+});
+
+// TOTAL INCOME
+app.get("/income",(req,res) => {
+
+	db.query(`
+        SELECT 
+            SUM(price) totalIncome
+        FROM orders
+    `,(err,rows) => {
+
+		res.json(rows[0]);
+
+	});
+
+});
+
 server.listen(3000,() => {
-	console.log("🚀 Server chạy tại http://localhost:3000");
+	console.log("Running http://localhost:3000");
 });
-
-// =======================
-// ▶️ START TIKTOK
-// =======================
-createConnection();
-connectLive();
