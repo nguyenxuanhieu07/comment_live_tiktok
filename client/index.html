@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+	<meta charset="UTF-8">
+	<title>TikTok Order</title>
+	<meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+	<script src="https://cdn.socket.io/4.5.4/socket.io.min.js"></script>
+
+	<style>
+		body {
+			margin: 0;
+			font-family: system-ui;
+			background: #f5f5f5;
+		}
+
+		/* HEADER */
+		header {
+			background: #ff2d55;
+			color: white;
+			padding: 12px;
+			text-align: center;
+			font-weight: bold;
+		}
+
+		/* DASHBOARD */
+		.dashboard {
+			display: flex;
+			gap: 10px;
+			padding: 10px;
+		}
+
+		.card {
+			flex: 1;
+			background: white;
+			border-radius: 10px;
+			padding: 10px;
+			text-align: center;
+			box-shadow: 0 2px 5px rgba(0, 0, 0, 0.1);
+		}
+
+		.card span {
+			display: block;
+			font-size: 18px;
+			font-weight: bold;
+		}
+
+		/* COMMENT */
+		#list {
+			padding: 10px;
+		}
+
+		.comment {
+			background: white;
+			border-radius: 12px;
+			padding: 10px;
+			margin-bottom: 10px;
+			display: flex;
+			gap: 10px;
+		}
+
+		.avatar {
+			width: 40px;
+			height: 40px;
+			border-radius: 50%;
+		}
+
+		.content {
+			flex: 1;
+		}
+
+		.name {
+			font-weight: bold;
+		}
+
+		.text {
+			margin: 5px 0;
+		}
+
+		/* BADGE */
+		.badge {
+			font-size: 12px;
+			padding: 3px 8px;
+			border-radius: 6px;
+			display: inline-block;
+		}
+
+		.new {
+			background: #e9ecef;
+		}
+
+		.ordered {
+			background: #cce5ff;
+		}
+
+		/* BUTTON */
+		button {
+			width: 100%;
+			padding: 8px;
+			border: none;
+			border-radius: 8px;
+			background: #28a745;
+			color: white;
+		}
+
+		/* MODAL */
+		.modal {
+			position: fixed;
+			top: 0;
+			left: 0;
+			width: 100%;
+			height: 100%;
+			background: rgba(0, 0, 0, 0.5);
+			display: none;
+			justify-content: center;
+			align-items: center;
+		}
+
+		.modal-content {
+			background: white;
+			padding: 20px;
+			border-radius: 10px;
+			width: 80%;
+		}
+
+		.modal button {
+			margin-top: 10px;
+		}
+	</style>
+</head>
+
+<body>
+
+	<header>📦 TikTok Order Dashboard</header>
+
+	<!-- DASHBOARD -->
+	<div class="dashboard">
+		<div class="card">
+			<span id="total">0</span>
+			Tổng comment
+		</div>
+		<div class="card">
+			<span id="newCount">0</span>
+			🟢 Chưa xử lý
+		</div>
+		<div class="card">
+			<span id="orderCount">0</span>
+			🔵 Đã tạo đơn
+		</div>
+	</div>
+
+	<div id="list"></div>
+
+	<!-- MODAL -->
+	<div id="modal" class="modal">
+		<div class="modal-content">
+			<h3>Xác nhận tạo đơn?</h3>
+			<p id="modalText"></p>
+			<button onclick="confirmOrder()">✅ Đồng ý</button>
+			<button onclick="closeModal()" style="background:red">❌ Hủy</button>
+		</div>
+	</div>
+
+	<script>
+		const socket=io();
+
+		let currentId=null;
+		let comments=[];
+
+		const list=document.getElementById("list");
+
+		// render
+		function render(c) {
+			// ❗ chống trùng DOM
+			if(document.getElementById("cmt-"+c.id)) return;
+
+			const div=document.createElement("div");
+			div.className="comment";
+			div.id="cmt-"+c.id;
+
+			div.innerHTML=`
+        <img class="avatar" src="${c.avatar}" />
+        <div class="content">
+            <div class="name">${c.name}</div>
+            <div class="text">${c.comment}</div>
+            <span class="badge ${c.status}">
+                ${c.status==='new'? '🟢 Chưa xử lý':'🔵 Đã tạo đơn'}
+            </span>
+            <button class="btn-order" ${c.status==='ordered'? 'disabled':''}>
+                ${c.status==='ordered'? 'Đã tạo':'Tạo đơn'}
+            </button>
+        </div>
+    `;
+
+			// ❗ KHÔNG dùng onclick inline nữa
+			div.querySelector(".btn-order").addEventListener("click",() => {
+				openModal(c.id);
+			});
+
+			// ❗ dùng insertBefore ổn định hơn prepend
+			list.insertBefore(div,list.firstChild);
+		}
+
+		// update dashboard
+		function updateStats() {
+			const total=comments.length;
+			const newCount=comments.filter(c => c.status==='new').length;
+			const orderCount=comments.filter(c => c.status==='ordered').length;
+
+			document.getElementById("total").innerText=total;
+			document.getElementById("newCount").innerText=newCount;
+			document.getElementById("orderCount").innerText=orderCount;
+		}
+
+		// init
+		socket.on("init_comments",data => {
+			comments=data.map(c => ({
+				...c,
+				status: c.status||'new'
+			}));
+
+			comments.forEach(render);
+			updateStats();
+		});
+
+		socket.on("new_comment",c => {
+			c.status='new';
+			comments.unshift(c);
+			render(c);
+			updateStats();
+		});
+
+		// open modal
+		function openModal(id) {
+			currentId=id;
+			const c=comments.find(x => x.id===id);
+			document.getElementById("modalText").innerText=c.comment;
+			document.getElementById("modal").style.display="flex";
+		}
+
+		function closeModal() {
+			document.getElementById("modal").style.display="none";
+		}
+
+		// confirm
+		function confirmOrder() {
+			socket.emit("create_order",currentId);
+			closeModal();
+		}
+		function updateCommentUI(c) {
+			const el=document.getElementById("cmt-"+c.id);
+			if(!el) return;
+
+			const badge=el.querySelector(".badge");
+			const btn=el.querySelector(".btn-order");
+
+			if(badge) {
+				badge.innerText='🔵 Đã tạo đơn';
+				badge.className="badge ordered";
+			}
+
+			if(btn) {
+				btn.innerText='Đã tạo';
+				btn.disabled=true;
+			}
+		}
+		// update UI
+		socket.on("order_created",({commentId}) => {
+
+			const c=comments.find(x => x.id===commentId);
+			if(!c) return;
+
+			c.status="ordered";
+
+			updateCommentUI(c); // ✅ update đúng item
+
+			updateStats();
+		});
+		let isProcessing=false;
+
+		function confirmOrder() {
+			if(isProcessing) return;
+
+			isProcessing=true;
+
+			socket.emit("create_order",currentId);
+
+			setTimeout(() => {
+				isProcessing=false;
+			},500);
+
+			closeModal();
+		}
+	</script>
+
+</body>
+
+</html>
